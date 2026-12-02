@@ -255,7 +255,9 @@ function apply(ctx, config) {
         return null;
       }
     };
+    const sdk = read(ctx.root, 'qqgmSdk');
     return read(ctx.root, 'qqgmAiHooks')
+      || (sdk && sdk.hooks)
       || read(ctx, 'qqgmAiHooks')
       || (read(ctx.root, 'nestimQqGroupManager') || {}).aiHooks
       || (read(ctx, 'nestimQqGroupManager') || {}).aiHooks

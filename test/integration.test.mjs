@@ -190,41 +190,57 @@ test('主风格不存在时安全跳过并提示可用列表', () => {
   assert.ok(warnings.some((line) => /不可用/.test(line)));
 });
 
-test('追加风格概率为 1 时每轮都叠在主风格后面', async () => {
+test('追加风格按 50% 注入风格池，而不是整段正文', async () => {
   const hooks = createFakeHooks();
   const { ctx } = makeCtx(hooks);
   plugin.apply(ctx, {
     ...baseConfig,
-    extraStyles: [{ style: 'northern-netizen-chat', probability: 1 }],
+    extraStyles: [{ style: 'extra-style', amount: 50 }],
   });
-  // 与主风格同名会被去重，因此这里换一个真实 fixture 之外的场景：只验证不报错
   const sections = await hooks.collectSections({ groupId: 'g2' });
   assert.equal(sections.length, 1);
+  assert.match(sections[0], /【风格池 · 50%】/);
+  assert.match(sections[0], /主风格的语气、句式、长度优先/);
+  assert.match(sections[0], /口癖：/);
+  const poolText = sections[0].slice(sections[0].indexOf('【风格池'));
+  assert.ok(poolText.length < 500, '风格池应显著短于整段 skill');
 });
 
-test('追加风格概率为 0 时不叠加', async () => {
+test('追加风格占比 0 时不注入第二段', async () => {
   const hooks = createFakeHooks();
   const { ctx } = makeCtx(hooks);
-  // 构造第二个可用 skill 目录
-  const fs = require('node:fs');
-  const os = require('node:os');
-  const extraRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'extra-'));
-  const dir = path.join(extraRoot, 'northern-netizen-chat');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.copyFileSync(
-    path.join(FIXTURES, 'northern-netizen-chat', 'SKILL.md'),
-    path.join(dir, 'SKILL.md'),
-  );
-
   plugin.apply(ctx, {
     ...baseConfig,
-    skillDir: extraRoot,
-    primaryStyle: 'northern-netizen-chat',
-    extraStyles: [{ style: 'northern-netizen-chat', probability: 0 }],
+    extraStyles: [{ style: 'extra-style', amount: 0 }],
   });
   const sections = await hooks.collectSections({ groupId: 'g3' });
-  assert.equal(sections.length, 1, '概率 0 不应产生第二段');
-  fs.rmSync(extraRoot, { recursive: true, force: true });
+  assert.equal(sections.length, 1, '占比 0 不应产生风格池');
+  assert.doesNotMatch(sections[0], /【风格池/);
+});
+
+test('旧 probability 配置仍能迁移并注入', async () => {
+  const hooks = createFakeHooks();
+  const { ctx } = makeCtx(hooks);
+  plugin.apply(ctx, {
+    ...baseConfig,
+    extraStyles: [{ style: 'extra-style', probability: 0.5 }],
+  });
+  const sections = await hooks.collectSections({ groupId: 'g4' });
+  assert.equal(sections.length, 1);
+  assert.match(sections[0], /【风格池 · 50%】/);
+});
+
+test('分群配置使用自己的风格池占比', async () => {
+  const hooks = createFakeHooks();
+  const { ctx } = makeCtx(hooks);
+  plugin.apply(ctx, {
+    ...baseConfig,
+    groups: [{ groupId: 'g1', extraStyles: [{ style: 'extra-style', amount: 25 }] }],
+  });
+  const grouped = await hooks.collectSections({ groupId: 'g1' });
+  assert.match(grouped[0], /【风格池 · 25%】/);
+  const other = await hooks.collectSections({ groupId: 'g2' });
+  assert.doesNotMatch(other[0], /【风格池/);
 });
 
 test('注册 [bot] style 查询命令', () => {

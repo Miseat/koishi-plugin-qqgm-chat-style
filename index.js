@@ -2,21 +2,20 @@
  * qqgm-chat-style：依附于 @nestim/koishi-plugin-qq-group-manager 的聊天风格插件。
  *
  * 做三件事：
- *   1. 读取一个主风格 .skill，整段并入 AI 系统提示词（决定基本人格与说话方式）；
- *   2. 读取任意多个追加风格，按各自概率随机叠加，只作“加味”，不得压过主风格；
+ *   1. 读取一个主风格 .skill，整段/风格卡并入 AI 系统提示词（决定基本人格与说话方式）；
+ *   2. 读取任意多个追加风格，按占比拆成“风格池”短条目，只作加味，不得压过主风格；
  *   3. 发送前统一做文本规范：去 Markdown/CQ/URL、删禁词、限行数/字数。
  *
- * 不注册群指令、不碰触发与上下文；所有随机都在插件内部完成。
+ * 追加风格不再整段注入，也不再用每轮随机数；占比 25/50/75 决定池子里的条数和长度。
  */
 const path = require('node:path');
 const { Schema } = require('koishi');
 const { createOutputFilter } = require('./lib/filter');
 const {
-  RollCache,
   buildStyleSet,
   listAvailable,
   primarySection,
-  extraSection,
+  stylePoolSection,
 } = require('./lib/registry');
 const { StyleCardStore } = require('./lib/compact');
 
@@ -43,18 +42,29 @@ const DEFAULT_BANNED = [
   '懂得都懂',
 ];
 
+/** 风格池占比：0 = 关闭；25/50/75 = 按比例存条目，越低越浓缩。 */
+const StyleAmount = Schema.union([
+  Schema.const(0).description('关闭'),
+  Schema.const(25).description('25%：条数最少、每条最浓缩'),
+  Schema.const(50).description('50%：保留一半条目'),
+  Schema.const(75).description('75%：保留更多条目'),
+]).default(50)
+  .description('风格池占比：把该风格按比例拆成短条目注入，0=关闭；越低越浓缩、占上下文越少。');
+
 /** 追加风格：一条一条往下加，字段名尽量短，配置页只剩“几个字 + 一个框”。 */
 const ExtraStyle = Schema.object({
   style: Schema.string().default('')
     .description('技能名，填 data/chat-styles 下的目录名，例如 naruto-mobile-chat。留空表示这条不生效。'),
-  probability: Schema.percent().default(0.3)
-    .description('每轮触发的概率（内部随机数）。0 等于永远不叠，1 等于每次都叠。默认 0.3 = 三成概率。'),
-  enabled: Schema.boolean().default(true)
-    .description('启用这条追加风格。勾选 = 生效，取消勾选 = 暂时停用（配置保留，随时可再勾回来）。'),
+  amount: StyleAmount,
   maxChars: Schema.natural().min(10).max(500).default(60)
     .description('叠加时的字数上限；留默认即可，通常沿用主风格。'),
   maxLines: Schema.natural().min(1).max(10).default(3)
     .description('叠加时的行数上限；留默认即可。'),
+  // 旧配置兼容：隐藏字段，读取时换算成 amount；新配置不要填。
+  probability: Schema.number().hidden().deprecated()
+    .description('旧字段：每轮触发概率。已改为 amount，旧值会自动换算。'),
+  enabled: Schema.boolean().hidden().deprecated()
+    .description('旧字段：是否启用。已改为 amount=0 关闭。'),
 }).description('追加风格');
 
 /**
@@ -125,7 +135,7 @@ const Config = Schema.intersect([
   }).description('主风格'),
   Schema.object({
     extraStyles: Schema.array(ExtraStyle).role('table').default([])
-      .description('可无限添加；每轮按各自概率随机叠加，只加味道，不盖主风格。'),
+      .description('可无限添加；按各自占比拆成风格池短条目，只加味道，不盖主风格。'),
   }).description('追加风格'),
   Schema.object({
     maxChars: Schema.natural().min(10).max(500).default(60)
@@ -162,8 +172,6 @@ const Config = Schema.intersect([
       .description('风格卡的字数上限（默认 900）。越小越省 token，但可能把锐评/暴论的骨架压丢；改小前先看卡片内容。'),
     compactModel: Schema.string().default('')
       .description('生成风格卡用的模型；留空沿用主插件的 aiModel。只在首次生成或 skill 正文变更时调用一次。'),
-    compactExtras: Schema.boolean().default(false)
-      .description('是否也压缩追加风格（默认关；追加风格本身较短，压缩收益有限）。'),
   }).description('风格卡压缩'),
 ]);
 
@@ -197,18 +205,16 @@ function apply(ctx, config) {
     return;
   }
 
-  // 风格卡：先把主风格（以及可选的追加风格）压成短卡，并缓存到磁盘
+  // 风格卡：先把主风格压成短卡，并缓存到磁盘
   const cards = new StyleCardStore({ ctx, root, logger, config });
   cards.ensure(set.primary.skill, set.primary.id);
-  if (config.compactExtras) {
-    for (const extra of set.extras) cards.ensure(extra.skill, extra.id);
-  }
 
   const globalProfile = {
     set,
     maxChars: Number(config.maxChars) || 60,
     maxLines: Number(config.maxLines) || 3,
     systemPrompt: '',
+    poolSection: stylePoolSection(set.extras),
   };
   const groupProfiles = new Map();
   for (const entry of Array.isArray(config.groups) ? config.groups : []) {
@@ -238,11 +244,9 @@ function apply(ctx, config) {
       maxChars: Number(entry.maxChars) > 0 ? Number(entry.maxChars) : globalProfile.maxChars,
       maxLines: Number(entry.maxLines) > 0 ? Number(entry.maxLines) : globalProfile.maxLines,
       systemPrompt: String(entry.systemPrompt || '').trim(),
+      poolSection: stylePoolSection(groupSet.extras),
     });
     cards.ensure(groupSet.primary.skill, groupSet.primary.id);
-    if (config.compactExtras) {
-      for (const extra of groupSet.extras) cards.ensure(extra.skill, extra.id);
-    }
   }
   const profileFor = (groupId) => groupProfiles.get(String(groupId || '')) || globalProfile;
 
@@ -278,7 +282,7 @@ function apply(ctx, config) {
       if (set.extras.length) {
         lines.push('', '当前追加风格：');
         for (const extra of set.extras) {
-          lines.push(`- ${extra.id} · ${Math.round(extra.probability * 100)}%`);
+          lines.push(`- ${extra.id} · ${extra.amount}%（风格池 ${extra.pool.units.length}/${extra.units.length} 条）`);
         }
       } else {
         lines.push('', '当前追加风格：（无）');
@@ -291,7 +295,7 @@ function apply(ctx, config) {
         lines.push('', '分群配置：');
         for (const [gid, profile] of groupProfiles) {
           const extras = profile.set.extras.length
-            ? profile.set.extras.map((item) => `${item.id}(${Math.round(item.probability * 100)}%)`).join('、')
+            ? profile.set.extras.map((item) => `${item.id}(${item.amount}% · ${item.pool.units.length}/${item.units.length}条)`).join('、')
             : '无';
           lines.push(
             `- ${gid}：主 ${profile.set.primary.id}｜追加 ${extras}`
@@ -304,13 +308,12 @@ function apply(ctx, config) {
       if (set.disabled && set.disabled.length) {
         lines.push('', '已关闭的追加风格：');
         for (const item of set.disabled) {
-          lines.push(`- ${item.style}（enabled=false，不会叠加）`);
+          lines.push(`- ${item.style}（占比 0%，不会注入）`);
         }
       }
       return lines.join('\n');
     });
 
-  const rolls = new RollCache();
   const offs = [];
   let mounted = false;
   let tried = false;
@@ -328,16 +331,7 @@ function apply(ctx, config) {
         direct: !!hookCtx?.session?.isDirect,
         compactText: primaryCard,
       })];
-      for (const extra of active.extras) {
-        if (extra.probability <= 0) continue;
-        if (!rolls.roll(hookCtx, extra.id, extra.probability)) continue;
-        if (config.debug) {
-          logger.info(`[style] 追加风格命中 ${extra.id} @ ${hookCtx?.groupId || 'direct'}`);
-        }
-        const extraCard = config.compactExtras ? cards.get(extra.id) : null;
-        if (config.compactExtras && !extraCard) cards.ensure(extra.skill, extra.id);
-        parts.push(extraSection(extra, extra.probability, extraCard));
-      }
+      if (profile.poolSection) parts.push(profile.poolSection);
       return parts.join('\n\n');
     }));
 
@@ -351,15 +345,14 @@ function apply(ctx, config) {
       logger.warn('主插件 aiHooks 不支持 registerPersonaOverride（需要 >= 1.4.11），分群系统提示词不会生效');
     }
 
-    // 输出规范：字数上限取“本轮真正叠上的最宽值”，避免追加风格被主风格的长度截断
+    // 输出规范：字数上限取所有启用追加风格里最宽的值，避免被主风格截断
     offs.push(hooks.registerOutputFilter((text, hookCtx) => {
       const profile = profileFor(hookCtx?.groupId);
       const active = profile.set;
       let maxChars = Math.max(10, Number(profile.maxChars) || Number(config.maxChars) || 60);
       let maxLines = Math.max(1, Number(profile.maxLines) || Number(config.maxLines) || 3);
       for (const extra of active.extras) {
-        if (extra.probability <= 0) continue;
-        if (!rolls.roll(hookCtx, extra.id, extra.probability)) continue;
+        if (extra.amount <= 0) continue;
         maxChars = Math.max(maxChars, extra.minChars);
         maxLines = Math.max(maxLines, extra.maxLines);
       }
@@ -367,7 +360,7 @@ function apply(ctx, config) {
     }));
 
     const extraDesc = set.extras.length
-      ? set.extras.map((item) => `${item.id}(${Math.round(item.probability * 100)}%)`).join('、')
+      ? set.extras.map((item) => `${item.id}(${item.amount}% · ${item.pool.units.length}/${item.units.length}条)`).join('、')
       : '无';
     const card = cards.get(set.primary.id);
     const cardDesc = config.compact === false
@@ -376,7 +369,7 @@ function apply(ctx, config) {
     logger.info(
       `主风格「${set.primary.name}」(${set.primary.id})：正文 ${set.primary.skill.body.length} 字`
       + ` | 风格卡：${cardDesc} | 追加风格：${extraDesc}`
-      + ` | 分群配置：${groupProfiles.size} 个`,
+      + ` | 风格池：${globalProfile.poolSection.length} 字 | 分群配置：${groupProfiles.size} 个`,
     );
     for (const [gid, profile] of groupProfiles) {
       logger.info(

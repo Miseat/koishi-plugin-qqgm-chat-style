@@ -33,6 +33,9 @@ function chain(kind, inner) {
     hidden() {
       return node;
     },
+    deprecated() {
+      return node;
+    },
     toString() {
       return kind;
     },

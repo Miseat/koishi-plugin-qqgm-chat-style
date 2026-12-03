@@ -41,74 +41,51 @@ function tmpRoot() {
   return root;
 }
 
-test('amount=0 会被跳过，并给出可见告警', () => {
+test('概率 0 会被跳过，并给出可见告警', () => {
   const root = tmpRoot();
   const set = buildStyleSet(root, {
     primaryStyle: 'main',
-    extraStyles: [{ style: 'extra', amount: 0 }],
+    extraStyles: [{ style: 'extra', probability: 0 }],
   });
   assert.equal(set.extras.length, 0, '关闭的项不应加入');
   assert.equal(set.disabled.length, 1, '应记录为已关闭');
-  assert.ok(set.warnings.some((w) => /占比为 0%/.test(w)));
+  assert.ok(set.warnings.some((w) => /概率为 0/.test(w)));
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('amount 未填默认 50%', () => {
+test('概率未填默认 30%', () => {
   const root = tmpRoot();
   const set = buildStyleSet(root, {
     primaryStyle: 'main',
     extraStyles: [{ style: 'extra' }],
   });
   assert.equal(set.extras.length, 1);
-  assert.equal(set.extras[0].amount, 50);
+  assert.equal(set.extras[0].probability, 0.3);
   assert.equal(set.disabled.length, 0);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('25/50/75 三档都能生成池子，且占比越高条目越多', () => {
-  const root = tmpRoot();
-  const at25 = buildStyleSet(root, {
-    primaryStyle: 'main',
-    extraStyles: [{ style: 'extra', amount: 25 }],
-  });
-  const at50 = buildStyleSet(root, {
-    primaryStyle: 'main',
-    extraStyles: [{ style: 'extra', amount: 50 }],
-  });
-  const at75 = buildStyleSet(root, {
-    primaryStyle: 'main',
-    extraStyles: [{ style: 'extra', amount: 75 }],
-  });
-  assert.ok(at25.extras[0].pool.units.length < at50.extras[0].pool.units.length);
-  assert.ok(at50.extras[0].pool.units.length < at75.extras[0].pool.units.length);
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
-test('旧 probability=1 迁到 75%，不再每次注入整段', () => {
-  const root = tmpRoot();
-  const set = buildStyleSet(root, {
-    primaryStyle: 'main',
-    extraStyles: [{ style: 'extra', probability: 1 }],
-  });
-  assert.equal(set.extras[0].amount, 75);
-  assert.ok(set.extras[0].pool.units.length < set.extras[0].units.length, '池子只保留一部分条目');
-  fs.rmSync(root, { recursive: true, force: true });
-});
-
-test('多行追加风格按各自占比加载', () => {
+test('多条追加风格各自独立概率，可同时加载', () => {
   const root = tmpRoot();
   makeSkill(root, 'extra2');
-  makeSkill(root, 'extra3');
   const set = buildStyleSet(root, {
     primaryStyle: 'main',
     extraStyles: [
-      { style: 'extra', amount: 25 },
-      { style: 'extra2', amount: 75 },
-      { style: 'extra3', amount: 0 },
+      { style: 'extra', probability: 0.25 },
+      { style: 'extra2', probability: 0.75 },
     ],
   });
   assert.equal(set.extras.length, 2);
-  assert.deepEqual(set.extras.map((e) => e.id), ['extra', 'extra2']);
-  assert.equal(set.disabled.length, 1);
+  assert.deepEqual(set.extras.map((e) => e.probability), [0.25, 0.75]);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('旧 amount 配置迁到概率，不再按条数切碎', () => {
+  const root = tmpRoot();
+  const set = buildStyleSet(root, {
+    primaryStyle: 'main',
+    extraStyles: [{ style: 'extra', amount: 75 }],
+  });
+  assert.equal(set.extras[0].probability, 0.75);
   fs.rmSync(root, { recursive: true, force: true });
 });

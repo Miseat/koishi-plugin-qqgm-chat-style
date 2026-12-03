@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
@@ -58,6 +59,7 @@ const baseConfig = {
   stripMarkdown: true,
   stripTrailingPeriod: true,
   debug: false,
+  slangPool: false,
 };
 
 function makeCtx(hooks) {
@@ -190,57 +192,77 @@ test('主风格不存在时安全跳过并提示可用列表', () => {
   assert.ok(warnings.some((line) => /不可用/.test(line)));
 });
 
-test('追加风格按 50% 注入风格池，而不是整段正文', async () => {
+test('追加风格概率 100% 时注入加味卡，而不是整段正文', async () => {
   const hooks = createFakeHooks();
   const { ctx } = makeCtx(hooks);
   plugin.apply(ctx, {
     ...baseConfig,
-    extraStyles: [{ style: 'extra-style', amount: 50 }],
+    extraStyles: [{ style: 'extra-style', probability: 1 }],
   });
   const sections = await hooks.collectSections({ groupId: 'g2' });
   assert.equal(sections.length, 1);
-  assert.match(sections[0], /【风格池 · 50%】/);
-  assert.match(sections[0], /主风格的语气、句式、长度优先/);
-  assert.match(sections[0], /口癖：/);
-  const poolText = sections[0].slice(sections[0].indexOf('【风格池'));
-  assert.ok(poolText.length < 500, '风格池应显著短于整段 skill');
+  assert.match(sections[0], /加味卡/);
+  assert.match(sections[0], /主风格的语气、句式、长度始终优先/);
+  assert.match(sections[0], /100%/);
 });
 
-test('追加风格占比 0 时不注入第二段', async () => {
+test('追加风格概率 0 时不注入', async () => {
   const hooks = createFakeHooks();
   const { ctx } = makeCtx(hooks);
   plugin.apply(ctx, {
     ...baseConfig,
-    extraStyles: [{ style: 'extra-style', amount: 0 }],
+    extraStyles: [{ style: 'extra-style', probability: 0 }],
   });
   const sections = await hooks.collectSections({ groupId: 'g3' });
-  assert.equal(sections.length, 1, '占比 0 不应产生风格池');
-  assert.doesNotMatch(sections[0], /【风格池/);
-});
-
-test('旧 probability 配置仍能迁移并注入', async () => {
-  const hooks = createFakeHooks();
-  const { ctx } = makeCtx(hooks);
-  plugin.apply(ctx, {
-    ...baseConfig,
-    extraStyles: [{ style: 'extra-style', probability: 0.5 }],
-  });
-  const sections = await hooks.collectSections({ groupId: 'g4' });
   assert.equal(sections.length, 1);
-  assert.match(sections[0], /【风格池 · 50%】/);
+  assert.doesNotMatch(sections[0], /加味卡/);
 });
 
-test('分群配置使用自己的风格池占比', async () => {
+test('旧 amount 配置仍能迁移并注入', async () => {
+  const hooks = createFakeHooks();
+  const { ctx } = makeCtx(hooks);
+  const originalRandom = Math.random;
+  Math.random = () => 0;
+  try {
+    plugin.apply(ctx, {
+      ...baseConfig,
+      extraStyles: [{ style: 'extra-style', amount: 75 }],
+    });
+    const sections = await hooks.collectSections({ groupId: 'g4' });
+    assert.equal(sections.length, 1);
+    assert.match(sections[0], /75%/);
+    assert.match(sections[0], /加味卡/);
+  } finally {
+    Math.random = originalRandom;
+  }
+});
+
+test('分群配置使用自己的追加概率', async () => {
   const hooks = createFakeHooks();
   const { ctx } = makeCtx(hooks);
   plugin.apply(ctx, {
     ...baseConfig,
-    groups: [{ groupId: 'g1', extraStyles: [{ style: 'extra-style', amount: 25 }] }],
+    groups: [{ groupId: 'g1', extraStyles: [{ style: 'extra-style', probability: 1 }] }],
   });
   const grouped = await hooks.collectSections({ groupId: 'g1' });
-  assert.match(grouped[0], /【风格池 · 25%】/);
+  assert.match(grouped[0], /100%/);
+  assert.match(grouped[0], /加味卡/);
   const other = await hooks.collectSections({ groupId: 'g2' });
-  assert.doesNotMatch(other[0], /【风格池/);
+  assert.doesNotMatch(other[0], /加味卡/);
+});
+
+test('黑话池始终注入，不依赖追加风格是否抽中', async () => {
+  const hooks = createFakeHooks();
+  const { ctx } = makeCtx(hooks);
+  plugin.apply(ctx, {
+    ...baseConfig,
+    slangPool: true,
+    extraStyles: [{ style: 'extra-style', probability: 1 }],
+  });
+  const sections = await hooks.collectSections({ groupId: 'g5' });
+  assert.match(sections[0], /群友黑话\/梗/);
+  assert.match(sections[0], /典/);
+  fs.rmSync(path.join(FIXTURES, '.slang-pool.json'), { force: true });
 });
 
 test('注册 [bot] style 查询命令', () => {

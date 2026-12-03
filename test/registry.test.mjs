@@ -6,7 +6,9 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { buildStyleSet, listAvailable, stylePoolSection, resolveAmount } = require('../lib/registry.js');
+const {
+  buildStyleSet, listAvailable, extraSection, resolveProbability,
+} = require('../lib/registry.js');
 
 const STYLE_BODY = [
   '# 测试风格',
@@ -47,20 +49,18 @@ function makeSkill(root, id, { name = id, category = 'persona-chat', body = null
   return dir;
 }
 
-test('buildStyleSet：主风格 + 追加风格按 amount 生成池子', () => {
+test('buildStyleSet：主风格 + 追加风格按概率加载', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'style-'));
   makeSkill(root, 'aaa-main');
   makeSkill(root, 'bbb-extra');
   const set = buildStyleSet(root, {
     primaryStyle: 'aaa-main',
-    extraStyles: [{ style: 'bbb-extra', amount: 50 }],
+    extraStyles: [{ style: 'bbb-extra', probability: 0.5 }],
   });
   assert.equal(set.primary.id, 'aaa-main');
   assert.equal(set.extras.length, 1);
   assert.equal(set.extras[0].id, 'bbb-extra');
-  assert.equal(set.extras[0].amount, 50);
-  assert.equal(set.extras[0].units.length, 12);
-  assert.equal(set.extras[0].pool.units.length, 6);
+  assert.equal(set.extras[0].probability, 0.5);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -78,7 +78,7 @@ test('buildStyleSet：主风格与追加风格重复时跳过', () => {
   makeSkill(root, 'same');
   const set = buildStyleSet(root, {
     primaryStyle: 'same',
-    extraStyles: [{ style: 'same', amount: 75 }],
+    extraStyles: [{ style: 'same', probability: 1 }],
   });
   assert.equal(set.primary.id, 'same');
   assert.equal(set.extras.length, 0);
@@ -86,22 +86,22 @@ test('buildStyleSet：主风格与追加风格重复时跳过', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('buildStyleSet：旧 probability 自动换算成 amount', () => {
+test('buildStyleSet：旧 amount 0/25/50/75 自动换算成概率', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'style-'));
   makeSkill(root, 'm');
   makeSkill(root, 'e');
   const set = buildStyleSet(root, {
     primaryStyle: 'm',
-    extraStyles: [{ style: 'e', probability: 0.5 }],
+    extraStyles: [{ style: 'e', amount: 50 }],
   });
-  assert.equal(set.extras[0].amount, 50);
-  assert.equal(resolveAmount({ probability: 1 }), 75);
-  assert.equal(resolveAmount({ probability: 0.1 }), 25);
-  assert.equal(resolveAmount({ probability: 0 }), 0);
+  assert.equal(set.extras[0].probability, 0.5);
+  assert.equal(resolveProbability({ amount: 25 }), 0.25);
+  assert.equal(resolveProbability({ amount: 75 }), 0.75);
+  assert.equal(resolveProbability({ amount: 0 }), 0);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('buildStyleSet：旧 enabled=false 等价于 amount=0', () => {
+test('buildStyleSet：旧 enabled=false 等价于概率 0', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'style-'));
   makeSkill(root, 'm2');
   makeSkill(root, 'e2');
@@ -111,38 +111,33 @@ test('buildStyleSet：旧 enabled=false 等价于 amount=0', () => {
   });
   assert.equal(set.extras.length, 0);
   assert.equal(set.disabled.length, 1);
-  assert.ok(set.warnings.some((w) => /占比为 0%/.test(w)));
+  assert.ok(set.warnings.some((w) => /概率为 0/.test(w)));
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('buildStyleSet：amount 越界会归一化', () => {
+test('buildStyleSet：概率越界会夹到 0..1', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'style-'));
   makeSkill(root, 'm3');
   makeSkill(root, 'e3');
   const set = buildStyleSet(root, {
     primaryStyle: 'm3',
-    extraStyles: [{ style: 'e3', amount: 30 }],
+    extraStyles: [{ style: 'e3', probability: 5 }],
   });
-  assert.equal(set.extras[0].amount, 25);
+  assert.equal(set.extras[0].probability, 1);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('stylePoolSection：只注入池子条目，并保留主风格优先约束', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'style-'));
-  makeSkill(root, 'm4');
-  makeSkill(root, 'e4');
-  const set = buildStyleSet(root, {
-    primaryStyle: 'm4',
-    extraStyles: [{ style: 'e4', amount: 50 }],
-  });
-  const section = stylePoolSection(set.extras);
-  assert.match(section, /风格池 · 50%/);
-  assert.match(section, /主风格的语气、句式、长度优先/);
-  assert.match(section, /口癖：/);
-  assert.match(section, /规则：/);
-  assert.ok(section.length < STYLE_BODY.length, '池子应显著短于原文');
-  assert.doesNotMatch(section, /这是一段测试用的聊天风格正文/);
-  fs.rmSync(root, { recursive: true, force: true });
+test('extraSection：用加味卡，包含主风格优先约束', () => {
+  const section = extraSection({
+    id: 'e',
+    name: '火影',
+    skill: { body: '完整正文'.repeat(50) },
+    probability: 0.5,
+  }, 0.5, '短加味卡');
+  assert.match(section, /主风格的语气、句式、长度始终优先/);
+  assert.match(section, /50%/);
+  assert.match(section, /短加味卡/);
+  assert.doesNotMatch(section, /完整正文/);
 });
 
 test('listAvailable：坏 skill 会被标记不可用而不是抛出', () => {

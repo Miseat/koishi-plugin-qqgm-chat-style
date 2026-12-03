@@ -3,20 +3,24 @@
  *
  * 做三件事：
  *   1. 读取一个主风格 .skill，整段/风格卡并入 AI 系统提示词（决定基本人格与说话方式）；
- *   2. 读取任意多个追加风格，按占比拆成“风格池”短条目，只作加味，不得压过主风格；
- *   3. 发送前统一做文本规范：去 Markdown/CQ/URL、删禁词、限行数/字数。
+ *   2. 读取任意多个追加风格，按各自概率独立触发，首次使用时压成加味卡；
+ *   3. 从主风格+追加风格抽取黑话/梗，作为“只用于理解”的知识；
+ *   4. 发送前统一做文本规范：去 Markdown/CQ/URL、删禁词、限行数/字数。
  *
- * 追加风格不再整段注入，也不再用每轮随机数；占比 25/50/75 决定池子里的条数和长度。
+ * 追加风格不再整段注入，也不再用占比；概率独立、可同时命中，绝对冲突时裁到一个。
  */
 const path = require('node:path');
 const { Schema } = require('koishi');
 const { createOutputFilter } = require('./lib/filter');
 const {
+  RollCache,
   buildStyleSet,
   listAvailable,
   primarySection,
-  stylePoolSection,
+  extraSection,
 } = require('./lib/registry');
+const { resolveStyleConflicts } = require('./lib/conflict');
+const { SlangPoolStore } = require('./lib/slang-pool');
 const { StyleCardStore } = require('./lib/compact');
 
 const name = 'qqgm-chat-style';
@@ -42,29 +46,21 @@ const DEFAULT_BANNED = [
   '懂得都懂',
 ];
 
-/** 风格池占比：0 = 关闭；25/50/75 = 按比例存条目，越低越浓缩。 */
-const StyleAmount = Schema.union([
-  Schema.const(0).description('关闭'),
-  Schema.const(25).description('25%：条数最少、每条最浓缩'),
-  Schema.const(50).description('50%：保留一半条目'),
-  Schema.const(75).description('75%：保留更多条目'),
-]).default(50)
-  .description('风格池占比：把该风格按比例拆成短条目注入，0=关闭；越低越浓缩、占上下文越少。');
-
-/** 追加风格：一条一条往下加，字段名尽量短，配置页只剩“几个字 + 一个框”。 */
+/** 追加风格：每条独立概率；抽中后注入压缩后的加味卡。 */
 const ExtraStyle = Schema.object({
   style: Schema.string().default('')
     .description('技能名，填 data/chat-styles 下的目录名，例如 naruto-mobile-chat。留空表示这条不生效。'),
-  amount: StyleAmount,
+  probability: Schema.percent().default(0.3)
+    .description('每轮独立触发概率：0 关闭，1 每次都叠；多条互不影响，可同时命中。'),
   maxChars: Schema.natural().min(10).max(500).default(60)
     .description('叠加时的字数上限；留默认即可，通常沿用主风格。'),
   maxLines: Schema.natural().min(1).max(10).default(3)
     .description('叠加时的行数上限；留默认即可。'),
-  // 旧配置兼容：隐藏字段，读取时换算成 amount；新配置不要填。
-  probability: Schema.number().hidden().deprecated()
-    .description('旧字段：每轮触发概率。已改为 amount，旧值会自动换算。'),
+  // 旧配置兼容：隐藏字段，读取时换算成概率；新配置不要填。
+  amount: Schema.number().hidden().deprecated()
+    .description('旧字段：风格池占比 0/25/50/75。已改为 probability，旧值会自动换算。'),
   enabled: Schema.boolean().hidden().deprecated()
-    .description('旧字段：是否启用。已改为 amount=0 关闭。'),
+    .description('旧字段：是否启用。已改为 probability=0 关闭。'),
 }).description('追加风格');
 
 /**
@@ -135,7 +131,7 @@ const Config = Schema.intersect([
   }).description('主风格'),
   Schema.object({
     extraStyles: Schema.array(ExtraStyle).role('table').default([])
-      .description('可无限添加；按各自占比拆成风格池短条目，只加味道，不盖主风格。'),
+      .description('可无限添加；每条独立概率，抽中后注入压缩加味卡，只加味道，不盖主风格。'),
   }).description('追加风格'),
   Schema.object({
     maxChars: Schema.natural().min(10).max(500).default(60)
@@ -172,7 +168,19 @@ const Config = Schema.intersect([
       .description('风格卡的字数上限（默认 900）。越小越省 token，但可能把锐评/暴论的骨架压丢；改小前先看卡片内容。'),
     compactModel: Schema.string().default('')
       .description('生成风格卡用的模型；留空沿用主插件的 aiModel。只在首次生成或 skill 正文变更时调用一次。'),
+    compactExtras: Schema.boolean().default(true)
+      .description('追加风格首次使用时也压成加味卡（默认开）；压缩后存入追加风格池。'),
+    compactExtraMaxChars: Schema.natural().min(100).max(800).default(300)
+      .description('追加风格加味卡的字数上限（默认 300）。多风格同时命中时总长度仍受主插件字数上限约束。'),
   }).description('风格卡压缩'),
+  Schema.object({
+    slangPool: Schema.boolean().default(true)
+      .description('从主风格和追加风格里抽取黑话/梗，作为“只用于理解”的知识；不受触发概率影响。'),
+    slangMaxChars: Schema.natural().min(200).max(1200).default(500)
+      .description('黑话池注入提示词的字数上限（默认 500）。'),
+    slangMaxEntries: Schema.natural().min(5).max(100).default(40)
+      .description('黑话池最多保留多少条。'),
+  }).description('黑话池'),
 ]);
 
 function resolveSkillRoot(ctx, config) {
@@ -205,16 +213,19 @@ function apply(ctx, config) {
     return;
   }
 
-  // 风格卡：先把主风格压成短卡，并缓存到磁盘
+  // 风格卡：主风格压成短卡；追加风格首次使用时压成加味卡（存入风格卡池）
   const cards = new StyleCardStore({ ctx, root, logger, config });
   cards.ensure(set.primary.skill, set.primary.id);
+  const ensureExtraCards = (styleSet) => {
+    for (const extra of styleSet.extras) cards.ensureExtra(extra.skill, extra.id);
+  };
+  ensureExtraCards(set);
 
   const globalProfile = {
     set,
     maxChars: Number(config.maxChars) || 60,
     maxLines: Number(config.maxLines) || 3,
     systemPrompt: '',
-    poolSection: stylePoolSection(set.extras),
   };
   const groupProfiles = new Map();
   for (const entry of Array.isArray(config.groups) ? config.groups : []) {
@@ -244,11 +255,28 @@ function apply(ctx, config) {
       maxChars: Number(entry.maxChars) > 0 ? Number(entry.maxChars) : globalProfile.maxChars,
       maxLines: Number(entry.maxLines) > 0 ? Number(entry.maxLines) : globalProfile.maxLines,
       systemPrompt: String(entry.systemPrompt || '').trim(),
-      poolSection: stylePoolSection(groupSet.extras),
     });
     cards.ensure(groupSet.primary.skill, groupSet.primary.id);
+    ensureExtraCards(groupSet);
   }
   const profileFor = (groupId) => groupProfiles.get(String(groupId || '')) || globalProfile;
+
+  // 黑话池：从主风格 + 所有追加风格抽词，不受触发概率影响
+  const slangSkills = new Map();
+  for (const profile of [globalProfile, ...groupProfiles.values()]) {
+    slangSkills.set(profile.set.primary.id, profile.set.primary.skill);
+    for (const extra of profile.set.extras) slangSkills.set(extra.id, extra.skill);
+  }
+  const slangPool = new SlangPoolStore({ root, logger });
+  const slangEnabled = config.slangPool !== false;
+  const slangEntries = slangEnabled
+    ? slangPool.refresh([...slangSkills.values()], {
+      maxEntries: Number(config.slangMaxEntries) || 40,
+    })
+    : [];
+  const slangSection = slangEnabled
+    ? slangPool.section({ maxChars: Number(config.slangMaxChars) || 500 })
+    : '';
 
   // 只用 get() 读取：直接访问未注册属性会触发 Koishi 的 "not registered" 告警
   const findHooks = () => {
@@ -282,7 +310,8 @@ function apply(ctx, config) {
       if (set.extras.length) {
         lines.push('', '当前追加风格：');
         for (const extra of set.extras) {
-          lines.push(`- ${extra.id} · ${extra.amount}%（风格池 ${extra.pool.units.length}/${extra.units.length} 条）`);
+          const card = cards.getExtra(extra.id);
+          lines.push(`- ${extra.id} · ${Math.round(extra.probability * 100)}%（加味卡 ${card ? `${card.length} 字` : '生成中/回退整段'}）`);
         }
       } else {
         lines.push('', '当前追加风格：（无）');
@@ -291,11 +320,12 @@ function apply(ctx, config) {
       lines.push('', `风格卡：${config.compact === false
         ? '已关闭（每次发送完整 skill）'
         : (card ? `已启用（${card.length} 字）` : '生成中/生成失败，暂用完整 skill')}`);
+      lines.push(`黑话池：${slangEntries.length} 条${slangSection ? `（注入约 ${slangSection.length} 字）` : ''}`);
       if (groupProfiles.size) {
         lines.push('', '分群配置：');
         for (const [gid, profile] of groupProfiles) {
           const extras = profile.set.extras.length
-            ? profile.set.extras.map((item) => `${item.id}(${item.amount}% · ${item.pool.units.length}/${item.units.length}条)`).join('、')
+            ? profile.set.extras.map((item) => `${item.id}(${Math.round(item.probability * 100)}%)`).join('、')
             : '无';
           lines.push(
             `- ${gid}：主 ${profile.set.primary.id}｜追加 ${extras}`
@@ -308,12 +338,13 @@ function apply(ctx, config) {
       if (set.disabled && set.disabled.length) {
         lines.push('', '已关闭的追加风格：');
         for (const item of set.disabled) {
-          lines.push(`- ${item.style}（占比 0%，不会注入）`);
+          lines.push(`- ${item.style}（概率 0%，不会注入）`);
         }
       }
       return lines.join('\n');
     });
 
+  const rolls = new RollCache();
   const offs = [];
   let mounted = false;
   let tried = false;
@@ -331,7 +362,23 @@ function apply(ctx, config) {
         direct: !!hookCtx?.session?.isDirect,
         compactText: primaryCard,
       })];
-      if (profile.poolSection) parts.push(profile.poolSection);
+      if (slangSection) parts.push(slangSection);
+
+      const selected = [];
+      for (const extra of active.extras) {
+        if (extra.probability <= 0) continue;
+        if (!rolls.roll(hookCtx, extra.id, extra.probability)) continue;
+        selected.push(extra);
+      }
+      const { kept, dropped } = resolveStyleConflicts(selected);
+      for (const item of dropped) {
+        if (config.debug) logger.info(`[style] ${item.reason}`);
+      }
+      for (const extra of kept) {
+        const extraCard = cards.getExtra(extra.id);
+        if (!extraCard) cards.ensureExtra(extra.skill, extra.id);
+        parts.push(extraSection(extra, extra.probability, extraCard));
+      }
       return parts.join('\n\n');
     }));
 
@@ -345,14 +392,19 @@ function apply(ctx, config) {
       logger.warn('主插件 aiHooks 不支持 registerPersonaOverride（需要 >= 1.4.11），分群系统提示词不会生效');
     }
 
-    // 输出规范：字数上限取所有启用追加风格里最宽的值，避免被主风格截断
+    // 输出规范：字数上限取本轮真正命中的追加风格里最宽的值
     offs.push(hooks.registerOutputFilter((text, hookCtx) => {
       const profile = profileFor(hookCtx?.groupId);
       const active = profile.set;
       let maxChars = Math.max(10, Number(profile.maxChars) || Number(config.maxChars) || 60);
       let maxLines = Math.max(1, Number(profile.maxLines) || Number(config.maxLines) || 3);
+      const rolled = [];
       for (const extra of active.extras) {
-        if (extra.amount <= 0) continue;
+        if (extra.probability <= 0) continue;
+        if (!rolls.roll(hookCtx, extra.id, extra.probability)) continue;
+        rolled.push(extra);
+      }
+      for (const extra of resolveStyleConflicts(rolled).kept) {
         maxChars = Math.max(maxChars, extra.minChars);
         maxLines = Math.max(maxLines, extra.maxLines);
       }
@@ -360,7 +412,7 @@ function apply(ctx, config) {
     }));
 
     const extraDesc = set.extras.length
-      ? set.extras.map((item) => `${item.id}(${item.amount}% · ${item.pool.units.length}/${item.units.length}条)`).join('、')
+      ? set.extras.map((item) => `${item.id}(${Math.round(item.probability * 100)}%)`).join('、')
       : '无';
     const card = cards.get(set.primary.id);
     const cardDesc = config.compact === false
@@ -369,7 +421,8 @@ function apply(ctx, config) {
     logger.info(
       `主风格「${set.primary.name}」(${set.primary.id})：正文 ${set.primary.skill.body.length} 字`
       + ` | 风格卡：${cardDesc} | 追加风格：${extraDesc}`
-      + ` | 风格池：${globalProfile.poolSection.length} 字 | 分群配置：${groupProfiles.size} 个`,
+      + ` | 黑话池：${slangEntries.length} 条${slangSection ? `（${slangSection.length} 字）` : ''}`
+      + ` | 分群配置：${groupProfiles.size} 个`,
     );
     for (const [gid, profile] of groupProfiles) {
       logger.info(

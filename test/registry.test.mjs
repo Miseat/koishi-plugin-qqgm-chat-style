@@ -98,6 +98,8 @@ test('buildStyleSet：旧 amount 0/25/50/75 自动换算成概率', () => {
   assert.equal(resolveProbability({ amount: 25 }), 0.25);
   assert.equal(resolveProbability({ amount: 75 }), 0.75);
   assert.equal(resolveProbability({ amount: 0 }), 0);
+  assert.equal(resolveProbability({ amount: 75, probability: 0.3 }), 0.75, '旧 amount 优先于 Schema 默认概率');
+  assert.equal(resolveProbability({ amount: 75, probability: 0.5 }), 0.5, '显式新概率优先');
   fs.rmSync(root, { recursive: true, force: true });
 });
 

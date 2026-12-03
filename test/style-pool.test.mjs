@@ -101,3 +101,35 @@ test('占比越界会归一化到 0/25/50/75', () => {
   assert.equal(normalizeLevel(60), 50);
   assert.equal(normalizeLevel(99), 75);
 });
+
+test('三层零件表：表头不进池子，A/B/C 各自归类', () => {
+  const body = [
+    '# 火影手游口癖',
+    '',
+    '## 三层零件',
+    '',
+    '| 层 | 零件 | 什么时候用 |',
+    '|---|---|---|',
+    '| **A 单句口癖** | 阿玛忒拉斯 / 汗流浃背了吧老弟 | 默认层，随时带 |',
+    '| **B 看海式解说** | 必死无疑 / XX咬住 | 解说、锐评、回嘴 |',
+    '| **C 压力字** | 刚 / 蛋 / 珠 / 雷 | 压力外化、收尾 |',
+    '',
+    '**规则**',
+    '- 每段至少带一个（A 层最省事）',
+    '- 抓 1-2 个零件就够，别整段照搬原句',
+    '',
+    '## 最重要的一条：默认带',
+    '',
+    '口头禅的意思是——说话的时候自动带出来。',
+    '不是不合适，是还没习惯。',
+  ].join('\n');
+  const units = parseStyleUnits(body);
+  assert.ok(units.some((unit) => unit.kind === '口癖' && unit.text.includes('A 单句口癖')));
+  assert.ok(units.some((unit) => unit.kind === '句式' && unit.text.includes('B 看海式解说')));
+  assert.ok(!units.some((unit) => /^层；零件；什么时候用/.test(unit.text)), '表头应被跳过');
+  assert.ok(!units.some((unit) => unit.text.endsWith('的意思是')), '元信息碎片应被过滤');
+
+  const pool = buildStylePool(units, 50);
+  assert.ok(pool.units.some((unit) => unit.kind === '口癖'));
+  assert.ok(pool.units.some((unit) => unit.kind === '句式'));
+});

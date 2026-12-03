@@ -1,6 +1,6 @@
 {
   "name": "@nestim/koishi-plugin-qqgm-chat-style",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Koishi 聊天风格插件（依附 @nestim/koishi-plugin-qq-group-manager）：一个主风格决定人格，追加风格按 25/50/75% 拆成风格池短条目，主风格永远优先。",
   "main": "index.js",
   "files": [

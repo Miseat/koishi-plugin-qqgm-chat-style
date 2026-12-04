@@ -1,17 +1,24 @@
 # @nestim/koishi-plugin-qqgm-chat-style
 
-Koishi 聊天风格插件，配合 [`@nestim/koishi-plugin-qq-group-manager`](https://www.npmjs.com/package/@nestim/koishi-plugin-qq-group-manager) 使用。
+> **这是主插件 [`@nestim/koishi-plugin-qq-group-manager`](https://github.com/Miseat/koishi-plugin-qq-group-manager) 的附属插件。**
+> 主插件负责 AI 回复与提示词；本插件只通过它的扩展点注入风格段、输出过滤与黑话池。
+> 需要先安装并启用主插件。
+
+Koishi 聊天风格插件。
 
 **一个主风格决定它是什么人；追加风格按独立概率触发，首次使用时压成加味卡；黑话池只负责听懂群友。**
 
 ## 相关插件
 
-| 插件 | 说明 |
+| 插件 | 作用 |
 | --- | --- |
-| [`@nestim/koishi-plugin-qq-group-manager`](https://github.com/Miseat/koishi-plugin-qq-group-manager) | **主插件**：群管、自动管控、AI 回复、记忆库、识图、定时提醒 |
-| **`@nestim/koishi-plugin-qqgm-chat-style`** | 本插件：聊天风格 |
-| [`@nestim/koishi-plugin-qqgm-meme`](https://github.com/Miseat/koishi-plugin-qqgm-meme) | 表情包：按情绪标签抽图，按概率补发 |
+| [`@nestim/koishi-plugin-qq-group-manager`](https://github.com/Miseat/koishi-plugin-qq-group-manager) | **主插件**：群管、消息管控、记忆、AI 回复、识图、定时提醒 |
+| **[`@nestim/koishi-plugin-qqgm-chat-style`](https://github.com/Miseat/koishi-plugin-qqgm-chat-style)** | **本插件**：聊天风格 |
+| [`@nestim/koishi-plugin-qqgm-meme`](https://github.com/Miseat/koishi-plugin-qqgm-meme) | 表情包：按情绪标签抽图补发 |
 | [`@nestim/koishi-plugin-qqgm-private`](https://github.com/Miseat/koishi-plugin-qqgm-private) | 私聊：AI 自动回复 + 定时主动私发 |
+| [`@nestim/koishi-plugin-qqgm-sqlite`](https://github.com/Miseat/koishi-plugin-qqgm-sqlite) | 统一数据库（记忆/黑名单/词库） |
+| [`@nestim/koishi-plugin-qqgm-monitor`](https://github.com/Miseat/koishi-plugin-qqgm-monitor) | 监控与计费 |
+| [`@nestim/koishi-plugin-qqgm-webui`](https://github.com/Miseat/koishi-plugin-qqgm-webui) | 图形化管理台 |
 
 配套 skill（可直接放进 `data/chat-styles/`）：
 

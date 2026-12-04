@@ -124,6 +124,10 @@ const GroupStyle = Schema.object({
 
 const Config = Schema.intersect([
   Schema.object({
+    enabled: Schema.boolean().default(true)
+      .description('总开关；关闭后不注入风格提示词，也不做输出过滤。'),
+  }).description('总开关'),
+  Schema.object({
     primaryStyle: Schema.string().default('')
       .description('填技能目录名，例如 northern-netizen-chat。留空则用目录里第一个可用 skill。'),
     skillDir: Schema.string().default('data/chat-styles')
@@ -197,6 +201,10 @@ function resolveSkillRoot(ctx, config) {
  */
 function apply(ctx, config) {
   const logger = ctx.logger('qqgm-chat-style');
+  if (config.enabled === false) {
+    logger.info('已在配置中关闭，跳过聊天风格注入');
+    return;
+  }
   const root = resolveSkillRoot(ctx, config);
 
   let set;

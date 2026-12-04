@@ -1,6 +1,6 @@
 {
   "name": "@nestim/koishi-plugin-qqgm-chat-style",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Koishi 聊天风格插件（依附 @nestim/koishi-plugin-qq-group-manager）：主风格 + 独立概率的追加风格加味卡 + 群友黑话池。",
   "main": "index.js",
   "files": [
@@ -34,7 +34,8 @@
   },
   "koishi": {
     "description": "聊天风格：主风格 + 独立概率追加风格 + 黑话池",
-    "category": "manage"
+    "category": "manage",
+    "webui": { "title": "聊天风格", "icon": "style", "order": 30 }
   },
   "scripts": {
     "test": "node --test \"test/*.test.mjs\""

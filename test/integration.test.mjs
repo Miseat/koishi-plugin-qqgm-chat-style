@@ -251,17 +251,40 @@ test('分群配置使用自己的追加概率', async () => {
   assert.doesNotMatch(other[0], /加味卡/);
 });
 
-test('黑话池始终注入，不依赖追加风格是否抽中', async () => {
+test('黑话池默认按上下文命中注入（slangMode=context），并兼容 always 全量模式与严肃场景降级', async () => {
   const hooks = createFakeHooks();
   const { ctx } = makeCtx(hooks);
   plugin.apply(ctx, {
     ...baseConfig,
     slangPool: true,
+    slangMode: 'context',
     extraStyles: [{ style: 'extra-style', probability: 1 }],
   });
-  const sections = await hooks.collectSections({ groupId: 'g5' });
-  assert.match(sections[0], /群友黑话\/梗/);
-  assert.match(sections[0], /典/);
+  // 1. 无关闲聊：不注入黑话池
+  const plain = await hooks.collectSections({ groupId: 'g5', current: { text: '今天天气不错' }, recent: [] });
+  assert.doesNotMatch(plain[0], /群友黑话\/梗/);
+  // 2. 上下文提到“典”：按需命中注入，且位于动态标记后
+  const hit = await hooks.collectSections({ groupId: 'g5', current: { text: '这也太典了吧' }, recent: [] });
+  assert.match(hit[0], /<!--qqgm:dynamic-->/);
+  assert.match(hit[0], /群友黑话\/梗/);
+  assert.match(hit[0], /典/);
+  // 3. 群管指令场景：自动跳过黑话与随机追加风格
+  const admin = await hooks.collectSections({ groupId: 'g5', intent: 'admin_command', current: { text: '把这条典撤回' }, recent: [] });
+  assert.doesNotMatch(admin[0], /群友黑话\/梗/);
+  assert.doesNotMatch(admin[0], /加味卡/);
+
+  // 4. slangMode=always 兼容全量注入
+  const hooks2 = createFakeHooks();
+  const { ctx: ctx2 } = makeCtx(hooks2);
+  plugin.apply(ctx2, {
+    ...baseConfig,
+    slangPool: true,
+    slangMode: 'always',
+    extraStyles: [{ style: 'extra-style', probability: 1 }],
+  });
+  const alwaysRes = await hooks2.collectSections({ groupId: 'g6' });
+  assert.match(alwaysRes[0], /群友黑话\/梗/);
+  assert.match(alwaysRes[0], /典/);
   fs.rmSync(path.join(FIXTURES, '.slang-pool.json'), { force: true });
 });
 

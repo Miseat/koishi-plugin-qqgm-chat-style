@@ -168,8 +168,8 @@ const Config = Schema.intersect([
   Schema.object({
     compact: Schema.boolean().default(true)
       .description('把主风格 skill 压缩成一张更短的风格卡（保留人设/语气/口癖，丢掉示例与说明），显著降低每次调用的输入 token。'),
-    compactMaxChars: Schema.natural().min(200).max(3000).default(900)
-      .description('风格卡的字数上限（默认 900）。越小越省 token，但可能把锐评/暴论的骨架压丢；改小前先看卡片内容。'),
+    compactMaxChars: Schema.natural().min(200).max(3000).default(380)
+      .description('风格卡的字数上限（默认 380 极简骨架档）。越小越省 token，想保留更细腻口癖可调回 600–900。'),
     compactModel: Schema.string().default('')
       .description('生成风格卡用的模型；留空沿用主插件的 aiModel。只在首次生成或 skill 正文变更时调用一次。'),
     compactExtras: Schema.boolean().default(true)
@@ -180,6 +180,10 @@ const Config = Schema.intersect([
   Schema.object({
     slangPool: Schema.boolean().default(true)
       .description('从主风格和追加风格里抽取黑话/梗，作为“只用于理解”的知识；不受触发概率影响。'),
+    slangMode: Schema.union([
+      Schema.const('context').description('按需命中（推荐）：仅当最近消息里出现对应黑话时注入，平时 0 字'),
+      Schema.const('always').description('每轮全量注入（旧版行为）'),
+    ]).default('context').description('黑话池注入策略。'),
     slangMaxChars: Schema.natural().min(200).max(1200).default(500)
       .description('黑话池注入提示词的字数上限（默认 500）。'),
     slangMaxEntries: Schema.natural().min(5).max(100).default(40)
@@ -360,34 +364,54 @@ function apply(ctx, config) {
   function mount(hooks) {
     mounted = true;
 
-    // 主风格：按群取 profile；没有独立配置就用全局
+    // 主风格：静态主风格固定在前（利于模型前缀缓存），黑话按需命中与随机追加风格放到动态段
     offs.push(hooks.registerPromptSection(async (hookCtx) => {
       const profile = profileFor(hookCtx?.groupId);
       const active = profile.set;
       const primaryCard = cards.get(active.primary.id);
       if (!primaryCard) cards.ensure(active.primary.skill, active.primary.id);
-      const parts = [primarySection(active.primary, config, {
+      const staticPart = primarySection(active.primary, config, {
         direct: !!hookCtx?.session?.isDirect,
         compactText: primaryCard,
-      })];
-      if (slangSection) parts.push(slangSection);
+      });
 
-      const selected = [];
-      for (const extra of active.extras) {
-        if (extra.probability <= 0) continue;
-        if (!rolls.roll(hookCtx, extra.id, extra.probability)) continue;
-        selected.push(extra);
+      const isSeriousOrAdmin = hookCtx?.intent === 'admin_command' || hookCtx?.tone === 'serious';
+      const dynamicParts = [];
+
+      if (slangEnabled && !isSeriousOrAdmin) {
+        const mode = String(config.slangMode || 'context');
+        const recentTexts = [
+          hookCtx?.current?.text || '',
+          ...((Array.isArray(hookCtx?.recent) ? hookCtx.recent.slice(-5) : []).map((r) => r?.text || '')),
+        ].filter(Boolean);
+        const matchedSlang = slangPool.sectionForContext(recentTexts, {
+          mode,
+          maxChars: Number(config.slangMaxChars) || 500,
+          limit: 6,
+        });
+        if (matchedSlang) dynamicParts.push(matchedSlang);
       }
-      const { kept, dropped } = resolveStyleConflicts(selected);
-      for (const item of dropped) {
-        if (config.debug) logger.info(`[style] ${item.reason}`);
+
+      if (!isSeriousOrAdmin) {
+        const selected = [];
+        for (const extra of active.extras) {
+          if (extra.probability <= 0) continue;
+          if (!rolls.roll(hookCtx, extra.id, extra.probability)) continue;
+          selected.push(extra);
+        }
+        const { kept, dropped } = resolveStyleConflicts(selected);
+        for (const item of dropped) {
+          if (config.debug) logger.info(`[style] ${item.reason}`);
+        }
+        for (const extra of kept) {
+          const extraCard = cards.getExtra(extra.id);
+          if (!extraCard) cards.ensureExtra(extra.skill, extra.id);
+          dynamicParts.push(extraSection(extra, extra.probability, extraCard));
+        }
       }
-      for (const extra of kept) {
-        const extraCard = cards.getExtra(extra.id);
-        if (!extraCard) cards.ensureExtra(extra.skill, extra.id);
-        parts.push(extraSection(extra, extra.probability, extraCard));
-      }
-      return parts.join('\n\n');
+
+      if (!dynamicParts.length) return staticPart;
+      return `${staticPart}\n<!--qqgm:dynamic-->\n${dynamicParts.join('\n\n')}`;
     }));
 
     // 分群系统提示词：覆盖主插件的 aiSystemPrompt（需要主插件 >= 1.4.11）
